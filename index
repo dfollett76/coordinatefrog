@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Coordinate Frog Catcher</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f4f4f9;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 {
+            margin-bottom: 5px;
+            color: #333;
+        }
+        #game-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background: white;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+        }
+        canvas {
+            background-color: #eef;
+            border: 2px solid #333;
+            border-radius: 5px;
+            cursor: pointer;
+        }
+        .controls {
+            margin-top: 20px;
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            background: #eef2f5;
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid #ccc;
+        }
+        input[type="number"] {
+            width: 60px;
+            padding: 5px;
+            font-size: 16px;
+        }
+        button {
+            padding: 8px 15px;
+            font-size: 16px;
+            background-color: #28a745;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        button:hover {
+            background-color: #218838;
+        }
+        #score-display {
+            font-size: 18px;
+            font-weight: bold;
+            margin-top: 10px;
+            color: #333;
+        }
+        .instructions {
+            margin-top: 15px;
+            text-align: center;
+            font-size: 14px;
+            color: #555;
+            max-width: 600px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Coordinate Frog Catcher</h1>
+    <p>Move with <strong>Arrow Keys</strong>. Collect all 5 coins!</p>
+    <p class="instructions"><em>Click a platform with your mouse to delete it! (Except the ground.)</em></p>
+
+    <div id="game-container">
+        <canvas id="gameCanvas" width="600" height="600"></canvas>
+        
+        <div id="score-display">Coins: 0 / 5</div>
+
+        <div class="controls">
+            <label>X: <input type="number" id="x-coord" min="-10" max="10" value="0"></label>
+            <label>Y: <input type="number" id="y-coord" min="-10" max="10" value="0"></label>
+            <button onclick="spawnPlatform()">Spawn Platform</button>
+        </div>
+        
+        <div class="instructions">
+            Type an (X, Y) coordinate between -10 and 10 and click spawn. Build your path!
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+
+        // Game Constants
+        const GRID_MIN = -10;
+        const GRID_MAX = 10;
+        const GRID_RANGE = GRID_MAX - GRID_MIN; // 20 units
+        const UNIT_SIZE = canvas.width / GRID_RANGE; // 30 pixels per unit
+
+        let score = 0;
+        let gameOver = false;
+        let gameFrame = 0; // Global frame counter for animation
+
+        // Key states
+        const keys = {
+            ArrowLeft: false,
+            ArrowRight: false,
+            ArrowUp: false
+        };
+
+        // Entities
+        const player = {
+            gridX: 0,
+            gridY: -9, // Start near bottom
+            width: 0.9, 
+            height: 1.3, 
+            vx: 0,
+            vy: 0,
+            speed: 0.15,
+            jumpPower: 0.45,
+            gravity: 0.02,
+            grounded: false,
+            direction: 1, 
+            isJumping: false,
+            animTimer: 0
+        };
+
+        // Make the initial base platform non-deletable
+        let platforms = [
+            // Base ground platform spanning the bottom
+            { x: 0, y: -10, width: 20, height: 1, deletable: false }
+        ];
+
+        let coins = [];
+
+        // Initialize coins randomly in Quadrants 1 and 2
+        function initCoins() {
+            for (let i = 0; i < 5; i++) {
+                let overlap;
+                let newCoin;
+                do {
+                    overlap = false;
+                    newCoin = {
+                        // X from -9 to 9 (covers left and right sides)
+                        x: Math.floor(Math.random() * 19) - 9, 
+                        // Y from 1 to 9 (Forces coins into Quadrant 1 and Quadrant 2)
+                        y: Math.floor(Math.random() * 9) + 1, 
+                        radius: 0.4,
+                        collected: false,
+                        animOffset: Math.random() * 10 // randomized twinkle
+                    };
+                    // Prevent coins spawning exactly on top of each other
+                    for(let j=0; j<coins.length; j++){
+                        if(coins[j].x === newCoin.x && coins[j].y === newCoin.y) overlap = true;
+                    }
+                } while (overlap);
+                coins.push(newCoin);
+            }
+        }
+
+        // --- Helper functions ---
+
+        // Convert Grid coordinates to Canvas Pixels
+        function toCanvasX(gridX) {
+            return (gridX - GRID_MIN) * UNIT_SIZE;
+        }
+
+        function toCanvasY(gridY) {
+            return canvas.height - ((gridY - GRID_MIN) * UNIT_SIZE);
+        }
+
+        // Convert Canvas Pixels to Grid Coordinates (inverse)
+        function fromCanvasX(canvasX) {
+            return (canvasX / UNIT_SIZE) + GRID_MIN;
+        }
+
+        function fromCanvasY(canvasY) {
+            return GRID_MIN + ((canvas.height - canvasY) / UNIT_SIZE);
+        }
+
+        // Spawning platforms via input
+        function spawnPlatform() {
+            if(gameOver) return;
+            const xInput = document.getElementById('x-coord');
+            const yInput = document.getElementById('y-coord');
+            const x = parseFloat(xInput.value);
+            const y = parseFloat(yInput.value);
+
+            if (isNaN(x) || isNaN(y) || x < -10 || x > 10 || y < -10 || y > 10) {
+                alert("Please enter valid coordinates between -10 and 10.");
+                return;
+            }
+
+            platforms.push({ x: x, y: y, width: 2, height: 0.5, deletable: true });
+            xInput.focus(); // keep focus on X input for easy repeat spawning
+        }
+
+        // Deleting platforms on click
+        canvas.addEventListener('click', (event) => {
+            if(gameOver) return;
+            const rect = canvas.getBoundingClientRect();
+            const clickX = fromCanvasX(event.clientX - rect.left);
+            const clickY = fromCanvasY(event.clientY - rect.top);
+
+            for (let i = platforms.length - 1; i >= 0; i--) {
+                const plat = platforms[i];
+                if (!plat.deletable) continue; 
+
+                const platLeft = plat.x - plat.width / 2;
+                const platRight = plat.x + plat.width / 2;
+                const platTop = plat.y + plat.height / 2;
+                const platBottom = plat.y - plat.height / 2;
+
+                if (clickX >= platLeft && clickX <= platRight &&
+                    clickY >= platBottom && clickY <= platTop) {
+                    
+                    platforms.splice(i, 1); 
+                    break; 
+                }
+            }
+        });
+
+        // --- Handle Input ---
+        window.addEventListener("keydown", (e) => {
+            if (keys.hasOwnProperty(e.key)) {
+                keys[e.key] = true;
+                e.preventDefault(); 
+            }
+        });
+
+        window.addEventListener("keyup", (e) => {
+            if (keys.hasOwnProperty(e.key)) {
+                keys[e.key] = false;
+            }
+        });
+
+        // --- Update Physics & Logic ---
+        function update() {
+            if (gameOver) return;
+            gameFrame++;
+
+            // Horizontal movement
+            if (keys.ArrowLeft) {
+                player.vx = -player.speed;
+                player.direction = -1;
+            }
+            else if (keys.ArrowRight) {
+                player.vx = player.speed;
+                player.direction = 1;
+            }
+            else player.vx = 0;
+
+            // Update running animation
+            if (player.vx !== 0 && player.grounded) {
+                player.animTimer += 1;
+            } else {
+                player.animTimer = 0;
+            }
+
+            // Jumping
+            if (keys.ArrowUp && player.grounded) {
+                player.vy = player.jumpPower;
+                player.grounded = false;
+                player.isJumping = true;
+            }
+
+            // Apply gravity
+            player.vy -= player.gravity;
+
+            // Move X
+            player.gridX += player.vx;
+            
+            // Constrain to grid walls
+            if (player.gridX - player.width/2 < GRID_MIN) player.gridX = GRID_MIN + player.width/2;
+            if (player.gridX + player.width/2 > GRID_MAX) player.gridX = GRID_MAX - player.width/2;
+
+            // Move Y
+            player.gridY += player.vy;
+
+            // Collision Detection with Platforms
+            let wasGrounded = player.grounded;
+            player.grounded = false;
+            for (let plat of platforms) {
+                let pxLeft = player.gridX - player.width / 2;
+                let pxRight = player.gridX + player.width / 2;
+                let pyBottom = player.gridY;
+                let pyTop = player.gridY + player.height;
+
+                let platLeft = plat.x - plat.width / 2;
+                let platRight = plat.x + plat.width / 2;
+                let platTop = plat.y + plat.height / 2;
+                let platBottom = plat.y - plat.height / 2;
+
+                // Simple AABB Collision
+                if (pxRight > platLeft && pxLeft < platRight && 
+                    pyTop > platBottom && pyBottom < platTop) {
+                    
+                    // Falling onto a platform
+                    if (player.vy < 0 && pyBottom - player.vy >= platTop) {
+                        player.gridY = platTop;
+                        player.vy = 0;
+                        player.grounded = true;
+                        player.isJumping = false;
+                    }
+                    // Hitting head on bottom of platform
+                    else if (player.vy > 0 && pyTop - player.vy <= platBottom) {
+                        player.gridY = platBottom - player.height;
+                        player.vy = 0;
+                    }
+                }
+            }
+
+            // Fall reset
+            if (player.gridY < GRID_MIN - 2) {
+                player.gridX = 0;
+                player.gridY = -9;
+                player.vy = 0;
+            }
+
+            // Coin Collection
+            for (let coin of coins) {
+                if (!coin.collected) {
+                    let dx = player.gridX - coin.x;
+                    let dy = (player.gridY + player.height/2) - coin.y;
+                    let distance = Math.sqrt(dx*dx + dy*dy);
+                    
+                    if (distance < coin.radius + player.width/2 + 0.1) {
+                        coin.collected = true;
+                        score++;
+                        document.getElementById('score-display').innerText = `Coins: ${score} / 5`;
+                        if (score >= 5) {
+                            gameOver = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Drawing Functions ---
+        function drawFrog() {
+            ctx.save();
+            const px = toCanvasX(player.gridX);
+            const py = toCanvasY(player.gridY); 
+
+            const canvasHeight = player.height * UNIT_SIZE;
+            const canvasWidth = player.width * UNIT_SIZE;
+
+            ctx.translate(px, py); 
+            ctx.scale(player.direction, 1);
+            ctx.translate(-canvasWidth/2, -canvasHeight); 
+
+            const frogGreen = "#44aa44";
+            const bellyGreen = "#ccffcc";
+            
+            // Legs
+            ctx.fillStyle = "#338833"; 
+            let frontLegAngle = 0;
+            let backLegAngle = 0;
+
+            if (player.grounded) {
+                if (player.vx === 0) {
+                    frontLegAngle = Math.PI / 10;
+                    backLegAngle = -Math.PI / 8;
+                } else {
+                    const runAnim = Math.sin(player.animTimer * 0.3);
+                    frontLegAngle = (Math.PI / 8) + runAnim * 0.4;
+                    backLegAngle = (-Math.PI / 8) - runAnim * 0.4;
+                }
+            } else {
+                if (player.vy > 0) { 
+                    frontLegAngle = Math.PI / 3;
+                    backLegAngle = -Math.PI / 2;
+                } else { 
+                    frontLegAngle = Math.PI / 6;
+                    backLegAngle = -Math.PI / 4;
+                }
+            }
+
+            // Back Legs
+            ctx.save();
+            ctx.translate(canvasWidth * 0.3, canvasHeight * 0.8);
+            ctx.rotate(backLegAngle);
+            ctx.fillStyle = "#338833";
+            ctx.fillRect(-UNIT_SIZE * 0.1, 0, UNIT_SIZE * 0.2, UNIT_SIZE * 0.6); 
+            ctx.fillRect(-UNIT_SIZE * 0.1, UNIT_SIZE * 0.6, UNIT_SIZE * 0.3, UNIT_SIZE * 0.15); 
+            ctx.restore();
+
+            // Front Legs
+            ctx.save();
+            ctx.translate(canvasWidth * 0.7, canvasHeight * 0.7);
+            ctx.rotate(frontLegAngle);
+            ctx.fillStyle = "#338833";
+            ctx.fillRect(-UNIT_SIZE * 0.08, 0, UNIT_SIZE * 0.16, UNIT_SIZE * 0.5); 
+            ctx.fillRect(-UNIT_SIZE * 0.08, UNIT_SIZE * 0.5, UNIT_SIZE * 0.2, UNIT_SIZE * 0.1); 
+            ctx.restore();
+
+            // Body
+            ctx.fillStyle = frogGreen;
+            ctx.beginPath();
+            ctx.arc(canvasWidth * 0.5, canvasHeight * 0.65, canvasWidth * 0.45, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Belly
+            ctx.fillStyle = bellyGreen;
+            ctx.beginPath();
+            ctx.arc(canvasWidth * 0.5, canvasHeight * 0.7, canvasWidth * 0.3, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Head
+            ctx.fillStyle = frogGreen;
+            ctx.save();
+            ctx.translate(canvasWidth * 0.5, canvasHeight * 0.3);
+            ctx.scale(1.2, 1);
+            ctx.beginPath();
+            ctx.arc(0, 0, canvasWidth * 0.35, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+
+            // --- Draw Face (Updated smaller eyes) ---
+            const eyeW = canvasWidth * 0.12; // Reduced width multiplier
+            const eyeH = canvasHeight * 0.12; // Reduced height multiplier
+            
+            // Back eye (lower, farther)
+            ctx.fillStyle = "white";
+            ctx.beginPath();
+            ctx.ellipse(canvasWidth * 0.42, canvasHeight * 0.23, eyeW, eyeH, -Math.PI/6, 0, Math.PI*2); // Adjusted position
+            ctx.fill();
+            ctx.fillStyle = "black";
+            ctx.beginPath();
+            ctx.arc(canvasWidth * 0.42 + 1, canvasHeight * 0.23, eyeW * 0.6, 0, Math.PI*2); // Adjusted pupil position and size
+            ctx.fill();
+
+            // Front eye (higher, closer)
+            ctx.fillStyle = "white";
+            ctx.beginPath();
+            ctx.ellipse(canvasWidth * 0.6, canvasHeight * 0.18, eyeW, eyeH, Math.PI/10, 0, Math.PI*2); // Adjusted position
+            ctx.fill();
+            ctx.fillStyle = "black";
+            ctx.beginPath();
+            ctx.arc(canvasWidth * 0.6 + 2, canvasHeight * 0.18, eyeW * 0.6, 0, Math.PI*2); // Adjusted pupil position and size
+            ctx.fill();
+
+            ctx.strokeStyle = "black";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(canvasWidth * 0.6, canvasHeight * 0.35, canvasWidth * 0.15, Math.PI/6, 5*Math.PI/6);
+            ctx.stroke();
+
+            ctx.restore(); 
+        }
+
+        function drawRealisticCoin(coin) {
+            ctx.save();
+            const cx = toCanvasX(coin.x);
+            const cy = toCanvasY(coin.y);
+            const radius = coin.radius * UNIT_SIZE;
+
+            const animTime = (gameFrame + coin.animOffset) * 0.05;
+            const shimmerWidth = 0.6 + Math.sin(animTime) * 0.1; 
+            const gradientAngle = animTime; 
+
+            let sphereGradient = ctx.createRadialGradient(
+                cx - radius/3, cy - radius/3, radius/10, 
+                cx, cy, radius
+            );
+            sphereGradient.addColorStop(0, "#fffacd"); 
+            sphereGradient.addColorStop(0.3, "gold");   
+            sphereGradient.addColorStop(1, "#b8860b"); 
+
+            ctx.fillStyle = sphereGradient;
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.strokeStyle = "#8b4513"; 
+            ctx.lineWidth = 3;
+            ctx.stroke();
+
+            ctx.globalCompositeOperation = "source-atop"; 
+            let shimmerGradient = ctx.createLinearGradient(
+                cx - Math.cos(gradientAngle) * radius, cy - Math.sin(gradientAngle) * radius,
+                cx + Math.cos(gradientAngle) * radius, cy + Math.sin(gradientAngle) * radius
+            );
+            shimmerGradient.addColorStop(0, "rgba(255, 255, 255, 0)");
+            shimmerGradient.addColorStop(0.5, `rgba(255, 255, 255, ${shimmerWidth})`); 
+            shimmerGradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+
+            ctx.fillStyle = shimmerGradient;
+            ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
+
+            ctx.globalCompositeOperation = "source-over"; 
+            ctx.fillStyle = "#8b4513"; 
+            ctx.font = `bold ${radius * 1.3}px Times New Roman`;
+            ctx.textAlign = "center";
+            ctx.fillText("C", cx, cy + radius/2.5);
+
+            ctx.restore();
+        }
+
+        // Main Draw Loop
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Grid Lines
+            ctx.strokeStyle = "#ddd";
+            ctx.lineWidth = 1;
+            for (let i = GRID_MIN; i <= GRID_MAX; i++) {
+                let cx = toCanvasX(i);
+                ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, canvas.height); ctx.stroke();
+                
+                let cy = toCanvasY(i);
+                ctx.beginPath(); ctx.moveTo(0, cy); ctx.lineTo(canvas.width, cy); ctx.stroke();
+            }
+
+            // Axes
+            ctx.strokeStyle = "#888";
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.moveTo(toCanvasX(0), 0); ctx.lineTo(toCanvasX(0), canvas.height); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(0, toCanvasY(0)); ctx.lineTo(canvas.width, toCanvasY(0)); ctx.stroke();
+
+            // Label origin
+            ctx.fillStyle = "#555";
+            ctx.font = "12px Arial";
+            ctx.fillText("(0,0)", toCanvasX(0) + 5, toCanvasY(0) + 15);
+
+            // Highlights for Quadrants 1 and 2
+            ctx.fillStyle = "rgba(40, 167, 69, 0.05)"; // very faint green box
+            ctx.fillRect(toCanvasX(-10), toCanvasY(10), toCanvasX(10) - toCanvasX(-10), toCanvasY(0) - toCanvasY(10));
+
+            // Platforms
+            for (let plat of platforms) {
+                if (!plat.deletable) {
+                    ctx.fillStyle = "#6c757d"; 
+                } else {
+                    ctx.fillStyle = "#8d6e63"; 
+                }
+
+                let px = toCanvasX(plat.x - plat.width / 2);
+                let py = toCanvasY(plat.y + plat.height / 2); 
+                let pw = plat.width * UNIT_SIZE;
+                let ph = plat.height * UNIT_SIZE;
+                ctx.fillRect(px, py, pw, ph);
+                
+                ctx.strokeStyle = "#3e2723"; 
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(px, py, pw, ph);
+            }
+
+            // Coins
+            for (let coin of coins) {
+                if (!coin.collected) {
+                    drawRealisticCoin(coin);
+                }
+            }
+
+            // Player
+            drawFrog();
+
+            // Win Text
+            if (gameOver) {
+                ctx.fillStyle = "rgba(255, 255, 255, 0.8)";
+                ctx.fillRect(0, canvas.height/2 - 50, canvas.width, 100);
+                
+                ctx.fillStyle = "#28a745";
+                ctx.font = "bold 40px Arial";
+                ctx.textAlign = "center";
+                ctx.fillText("Frog Wins! (Ribbit!)", canvas.width / 2, canvas.height / 2 + 15);
+                ctx.textAlign = "left"; 
+            }
+        }
+
+        // --- Game Loop ---
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        document.getElementById('x-coord').addEventListener('keypress', function (e) {
+            if (e.key === 'Enter') spawnPlatform();
+        });
+        document.getElementById('y-coord').addEventListener('keypress', function (e) {
+            if (e.key === 'Enter') spawnPlatform();
+        });
+
+        // Start Game
+        initCoins();
+        loop();
+
+    </script>
+</body>
+</html>
